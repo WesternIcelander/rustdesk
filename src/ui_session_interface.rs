@@ -771,11 +771,44 @@ impl<T: InvokeUiSession> Session<T> {
         }
     }
 
+    // The control-command swap wins when both are on, so no key is swapped twice.
+    fn swap_option_cmd_enabled(&self) -> bool {
+        !self.get_toggle_option("allow_swap_key".to_string())
+            && self.get_toggle_option(base::config::keys::OPTION_SWAP_OPTION_CMD_KEY.to_string())
+    }
+
+    fn swap_option_cmd_key(&self, msg: &mut KeyEvent) {
+        if !self.swap_option_cmd_enabled() {
+            return;
+        }
+        if let Some(key_event::Union::ControlKey(ck)) = msg.union {
+            msg.set_control_key(swap_option_cmd_control_key(ck.enum_value_or_default()));
+        }
+        swap_option_cmd_modifiers(&mut msg.modifiers);
+        let code = msg.chr();
+        if code != 0 {
+            let mut peer = self.peer_platform().to_lowercase();
+            peer.retain(|c| !c.is_whitespace());
+            let swapped = match peer.as_str() {
+                "windows" => swap_option_cmd_rdev_key(rdev::win_key_from_scancode(code))
+                    .and_then(rdev::win_scancode_from_key),
+                "macos" => swap_option_cmd_rdev_key(rdev::macos_key_from_code(code as _))
+                    .and_then(|key| rdev::macos_keycode_from_key(key).map(|c| c as u32)),
+                _ => swap_option_cmd_rdev_key(rdev::linux_key_from_code(code))
+                    .and_then(rdev::linux_keycode_from_key),
+            };
+            if let Some(code) = swapped {
+                msg.set_chr(code);
+            }
+        }
+    }
+
     pub fn send_key_event(&self, evt: &KeyEvent) {
         // mode: legacy(0), map(1), translate(2), auto(3)
 
         let mut msg = evt.clone();
         self.swap_modifier_key(&mut msg);
+        self.swap_option_cmd_key(&mut msg);
         let mut msg_out = Message::new();
         msg_out.set_key_event(msg);
         self.send(Data::Message(msg_out));
@@ -1956,6 +1989,9 @@ impl<T: InvokeUiSession> Interface for Session<T> {
                 })
                 .collect();
         };
+        if self.swap_option_cmd_enabled() {
+            swap_option_cmd_modifiers(&mut msg.modifiers);
+        }
     }
 }
 
@@ -2112,4 +2148,63 @@ async fn start_one_port_forward<T: InvokeUiSession>(
 async fn send_note(url: String, id: String, sid: u64, note: String) {
     let body = serde_json::json!({ "id": id, "session_id": sid, "note": note });
     allow_err!(crate::post_request(url, body.to_string(), "").await);
+}
+
+fn swap_option_cmd_control_key(ck: ControlKey) -> ControlKey {
+    match ck {
+        ControlKey::Alt => ControlKey::Meta,
+        ControlKey::Meta => ControlKey::Alt,
+        ControlKey::RAlt => ControlKey::RWin,
+        ControlKey::RWin => ControlKey::RAlt,
+        _ => ck,
+    }
+}
+
+fn swap_option_cmd_modifiers(modifiers: &mut Vec<hbb_common::protobuf::EnumOrUnknown<ControlKey>>) {
+    for ck in modifiers.iter_mut() {
+        *ck = swap_option_cmd_control_key(ck.enum_value_or_default()).into();
+    }
+}
+
+fn swap_option_cmd_rdev_key(key: rdev::Key) -> Option<rdev::Key> {
+    match key {
+        rdev::Key::Alt => Some(rdev::Key::MetaLeft),
+        rdev::Key::MetaLeft => Some(rdev::Key::Alt),
+        rdev::Key::AltGr => Some(rdev::Key::MetaRight),
+        rdev::Key::MetaRight => Some(rdev::Key::AltGr),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod swap_option_cmd_tests {
+    use super::*;
+
+    #[test]
+    fn swaps_option_and_command_modifiers() {
+        let mut modifiers = vec![
+            ControlKey::Alt.into(),
+            ControlKey::Meta.into(),
+            ControlKey::Control.into(),
+            ControlKey::Shift.into(),
+        ];
+        swap_option_cmd_modifiers(&mut modifiers);
+        let got: Vec<_> = modifiers.iter().map(|ck| ck.enum_value_or_default()).collect();
+        assert_eq!(
+            got,
+            vec![ControlKey::Meta, ControlKey::Alt, ControlKey::Control, ControlKey::Shift]
+        );
+    }
+
+    #[test]
+    fn swaps_mapped_option_and_command_scancodes_for_mac_peer() {
+        let code = |key| rdev::macos_keycode_from_key(key).unwrap();
+        let swap = |key| {
+            swap_option_cmd_rdev_key(rdev::macos_key_from_code(code(key)))
+                .and_then(rdev::macos_keycode_from_key)
+        };
+        assert_eq!(swap(rdev::Key::Alt), Some(code(rdev::Key::MetaLeft)));
+        assert_eq!(swap(rdev::Key::MetaLeft), Some(code(rdev::Key::Alt)));
+        assert_eq!(swap(rdev::Key::KeyA), None);
+    }
 }

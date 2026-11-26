@@ -1352,6 +1352,28 @@ List<TToggleMenu> toolbarKeyboardToggles(FFI ffi) {
         child: Text(translate('Swap control-command key'))));
   }
 
+  // The Web client does not implement this swap.
+  if (!isWeb &&
+      ffiModel.keyboard &&
+      ((isMacOS && pi.platform != kPeerPlatformMacOS) ||
+          (!isMacOS && pi.platform == kPeerPlatformMacOS))) {
+    final value = bind.sessionGetToggleOptionSync(
+        sessionId: sessionId, arg: kOptionSwapOptionCmdKey);
+    // The control-command swap takes precedence while it is on.
+    final swapCtrlCmd = bind.sessionGetToggleOptionSync(
+        sessionId: sessionId, arg: 'allow_swap_key');
+    onChanged(bool? value) {
+      if (value == null) return;
+      bind.sessionToggleOption(sessionId: sessionId, value: kOptionSwapOptionCmdKey);
+    }
+
+    final enabled = !ffi.ffiModel.viewOnly && !swapCtrlCmd;
+    v.add(TToggleMenu(
+        value: value && !swapCtrlCmd,
+        onChanged: enabled ? onChanged : null,
+        child: Text(translate('Swap option-command key'))));
+  }
+
   // Relative mouse mode (gaming mode).
   // Only show when server supports MOUSE_TYPE_MOVE_RELATIVE (version >= 1.4.5)
   // Note: This feature is only available in Flutter client. Sciter client does not support this.
